@@ -23,7 +23,7 @@ This `Python` package is a wrapper around the `Julia` package `MultiScaleTreeGra
 ## Installation
 Builld yourself a dedicated `conda` environment. Although it relies on `Julia`, it is not mandatory to have `Julia` installed on your machine. The package will download the `Julia` binaries for you if it can't find it.
 ```bash
-conda create -n MultiScaleTreeGraphPy python=3.10
+conda create -n MultiScaleTreeGraphPy python=3.11
 conda activate MultiScaleTreeGraphPy
 conda add -c conda-forge xxx xxx (julia) ... # if you want to install a local version of julia in the environment
 git clone https://github.com/thomasarsouze/MultiScaleTreeGraphPy.git
@@ -33,11 +33,11 @@ pip install -e .
 
 Then you're ready to go ! (First time you run the package, it will download the `Julia` binaries and dependancies, and pre-compile the packages, so it might take a while)
 ```python
-from multiscaletreegraphpy import mtg
-my_mtg = mtg.read_mtg("path/to/mtg/file.mtg")
-df = mtg.DataFrame(my_mtg)
+from openalea.multiscaletreegraphpy import jmtg
+my_mtg = jmtg.read_mtg("path/to/mtg/file.mtg")
+df = jmtg.DataFrame(my_mtg)
 df
-mtg.node_attributes(my_mtg)
+jmtg.node_attributes(my_mtg)
 ...
 ```
 

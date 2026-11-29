@@ -1,0 +1,14 @@
+name: MultiScaleTreeGraph
+channels:
+  - openalea3
+  - conda-forge
+  - defaults
+dependencies:
+  - python >=3.11
+  - openalea.mtg
+  - pip
+  - pip:
+      - juliacall >=0.9.14
+      - jill
+      - pytest >=6
+      - pytest-cov >=3

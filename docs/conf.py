@@ -6,7 +6,7 @@ from typing import Any
 project = "MultiScaleTreeGraphPy"
 copyright = "2024, Thomas Arsouze"
 author = "Thomas Arsouze"
-version = release = importlib.metadata.version("multiscaletreegraphpy")
+version = release = importlib.metadata.version("openalea.multiscaletreegraphpy")
 
 extensions = [
     "myst_parser",
