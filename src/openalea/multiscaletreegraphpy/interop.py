@@ -8,47 +8,23 @@ from collections import deque
 from typing import Any
 
 from juliacall import JuliaError
-from openalea.mtg import MTG
+from openalea.mtg import MTG, traversal
+from openalea.mtg import io as oa_io
 
 from . import jmtg
 from .values import ConversionError, from_julia, to_julia
 
 # OpenAlea properties that are recreated by the conversion rather than transferred.
 _INTERNAL_PROPS = ("edge_type", "label", "index")
-# Reserved node attribute carrying an OpenAlea vertex's direct complex parent
-# through the Julia encoding. A Julia node has a single parent slot, so when a
-# vertex has both a tree edge (``+``/``<``) and a complex parent (cross-scale
-# component), the complex parent is stored here as a Julia node id.
-_COMPLEX_PARENT_ATTR = "_complex_parent"
+# The ``_line`` property records the original file's line and has no equivalent
+# in Julia's parse, so it must not be carried through the round trip.
+_SKIP_PROPS = ("_line",)
 # MTG-header sections carried on the root node by the Julia package.
 # OpenAlea represents them as global attributes on its implicit vertex 0.
 _HEADER_ATTRS = ("symbols", "scales", "description")
 _DICT_FORMAT = jmtg.seval(":dict")
 
-
-def _label_to_sym_index(label: str) -> tuple[str, int]:
-    """From the label of form e.g. ``Plant1``, returns symbol and index"""
-    if not label:
-        return "", -9999
-    m = re.match(r"^([A-Za-z_]+)([-+]?\d*)$", label)
-    if m:
-        sym = m.group(1)
-        idxs = m.group(2)
-        if idxs == "":
-            return sym, -9999
-        try:
-            return sym, int(idxs)
-        except ValueError:
-            return sym, -9999
-    m2 = re.search(r"(\d+)$", label)
-    if m2:
-        num = m2.group(1)
-        sym = label[: -len(num)]
-        try:
-            return sym, int(num)
-        except ValueError:
-            return sym, -9999
-    return label, -9999
+_MTG_LINE_RE = re.compile(r"^([A-Za-z_]+?)([0-9]+)$")
 
 
 def _mk_label(sym: str, idx: int) -> str:
@@ -58,20 +34,77 @@ def _mk_label(sym: str, idx: int) -> str:
     return sym + str(idx)
 
 
+# --------------------------------------------------------------------------- #
+# Column rule reproduced from Julia's MTG parser (MultiScaleTreeGraph's
+# ``read_MTG/parse_mtg.jl``) directly over the OpenAlea graph structure.
+# --------------------------------------------------------------------------- #
+
+
+def _column_rule(g: MTG) -> list[dict[str, Any]]:
+    """Return, for each vertex of ``g``, its Julia ``link`` , parent & vertex.
+
+    OpenAlea stores cross-scale links as complex.
+    Julia's parser recovers cross-scale ``+``/``<`` links from the column a node occupies in the text layout.
+    The parent of a ``+``/``<`` node is the last vertex placed on its parent's column.
+    Scale-0 root vertex is skipped.
+    """
+    edge_type = g.property("edge_type")
+    column: dict[int, int] = {}
+    last_at: dict[int, int] = {}
+    out: list[dict[str, Any]] = []
+    prev: int | None = None
+    for v in traversal.iter_mtg2(g, g.root):
+        if v == 0:
+            continue
+        if g.scale(v) > 4:
+            continue
+        if prev is None:
+            link = "/"
+            col = 0
+            parent = None
+        elif g.complex(v) == prev:
+            link = "/"
+            col = column[prev]
+            parent = last_at[col]
+        else:
+            par = g.parent(v)
+            pc = column[par]
+            e = edge_type.get(v)
+            if e == "<":
+                link = "<"
+                col = pc
+            elif e == "+":
+                link = "+"
+                col = pc + 1
+            else:
+                link = "/"
+                col = pc + 1
+            parent = last_at[pc]
+        column[v] = col
+        last_at[col] = v
+        out.append({"link": link, "parent": parent, "vertex": v})
+        prev = v
+    return out
+
+
+# --------------------------------------------------------------------------- #
+
+
 def julia_to_openalea(node: Any) -> MTG:
     """Convert a Julia MultiScaleTreeGraph.Node to an openalea.mtg.MTG.
 
-    ``+``/``<`` links become tree children (same scale as their parent)
-    ``/`` links become components (scale +1)
-    The root becomes a component of OpenAlea's implicit vertex 0.
-    OpenAlea derives scales from structure, so Julia scales that conflict
-    with the links are "normalized".
-    MTG-header attributes carried by the Julia root (``symbols``, ``scales``,
-    ``description``) are stored on OpenAlea's vertex 0.
+    The Julia tree keeps links that OpenAlea forbids (cross-scale ``+``/``<``),
+    so each Julia node is mapped back onto OpenAlea's native structure:
 
-    Cross-scale components (a vertex that is both a tree child and the complex
-    parent of another vertex) are restored from their reserved
-    ``_complex_parent`` attribute.
+    - the ``complex`` parent of a vertex is its closest ancestor (in the Julia
+      tree) at scale ``s - 1``;
+    - the tree parent is its closest ancestor at scale ``s`` (``None`` for a
+      pure component);
+    - the edge is the link when it is ``+``/``<``; for a ``/`` link the edge is
+      recovered from the parent's link.
+
+    MTG-header attributes carried by the Julia root (``symbols``, ``scales``,
+    ``description``) are not copied to OpenAlea's vertex 0.
     """
     root = jmtg.get_root(node)
 
@@ -85,71 +118,72 @@ def julia_to_openalea(node: Any) -> MTG:
             pending.append(child)
     ordered.sort(key=jmtg.node_id)
 
-    # Handle attributes per node
-    node_attrs: dict[int, dict[str, Any]] = {}
-    for n in ordered:
+    # Complex chain. Dict of node_id -> list of nodes traversed from root to node_id
+    complex_chain: dict[int, list[Any]] = {}
+
+    def chain(n: Any) -> list[Any]:
         nid = jmtg.node_id(n)
-        attrs = {
-            str(k): from_julia(v)
-            for k, v in dict(jmtg.attributes(n, format=_DICT_FORMAT)).items()
-            if str(k) not in _HEADER_ATTRS
-        }
-        node_attrs[nid] = attrs
+        if nid in complex_chain:
+            return complex_chain[nid]
+        c = [n]
+        p = jmtg.parent(n)
+        if p is not None:
+            c += chain(p)
+        complex_chain[nid] = c
+        return c
 
     # Insert nodes in openalea.mtg object
     g = MTG()
     nid_to_vid: dict[int, int] = {}
     for n in ordered:
-        # Get id, parent, link, label of the node
+        # Get the id and scale
         nid = jmtg.node_id(n)
-        if jmtg.scale(n) == 0:
-            nid_to_vid[nid] = 0
-            continue
-        parent = jmtg.parent(n)
-        link = str(jmtg.link(n))
+        scale = jmtg.scale(n)
+        # Get the label and ancestors of the node
         label = _mk_label(str(jmtg.symbol(n)), jmtg.index(n))
-        parent_vid = nid_to_vid.get(
-            jmtg.node_id(parent) if parent is not None else 0, 0
-        )
-        # The Julia tree keeps the tree edge of a cross-scale component (e.g. a
-        # ``+`` E1 whose complex parent is the B9 vertex above it);
-        # the complex parent is carried as a reserved attribute.
-        # Re-register the component relationship, then re-attach the tree edge if there is one.
-        complex_parent_id = node_attrs[nid].pop(_COMPLEX_PARENT_ATTR, None)
-        if complex_parent_id is not None:
-            cv = g.add_component(nid_to_vid[complex_parent_id], label=label)
-            if parent is not None and link in ("+", "<"):
-                g.add_child(parent_vid, child=cv, edge_type=link)
-        elif link in ("+", "<"):
-            cv = g.add_child(parent_vid, label=label)
+        ancestors = chain(n)[1:]
+        # Get the complex of the node
+        complex_n = next((a for a in ancestors if jmtg.scale(a) == scale - 1), None)
+        # Get the tree of the node
+        tree_n = next((a for a in ancestors if jmtg.scale(a) == scale), None)
+        link = str(jmtg.link(n))
+        # Case the parent is at same scale
+        if link in ("+", "<"):
+            edge = link
+        # Case the parent is not at same scale, not root
+        elif tree_n is not None:
+            p = jmtg.parent(n)
+            edge = str(jmtg.link(p)) if p is not None else "+"
+            if edge not in ("+", "<"):
+                edge = "+"
+        # Case root
         else:
-            cv = g.add_component(parent_vid, label=label)
+            edge = ""
+
+        # Get complex vid
+        complex_vid = (
+            nid_to_vid[jmtg.node_id(complex_n)] if complex_n is not None else 0
+        )
+        cv = g.add_component(complex_vid, label=label)
+        if tree_n is not None:
+            g.add_child(nid_to_vid[jmtg.node_id(tree_n)], child=cv, edge_type=edge)
         nid_to_vid[nid] = cv
 
         # Add properties of the node
-        g.property("edge_type")[cv] = link if link in ("+", "<", "/") else "/"
+        if edge in ("+", "<"):
+            g.property("edge_type")[cv] = edge
         g.property("index")[cv] = jmtg.index(n)
-        for k, val in node_attrs[nid].items():
-            if k not in g.properties():
-                g.add_property(k)
-            g.property(k)[cv] = val
-
-    # Move the MTG-header attributes of the Julia root onto OpenAlea's vertex 0.
-    # Skip values that cannot be converted to Python
-    # (e.g. the DESCRIPTION section stored as a Julia ``ColumnTable``).
-    header: dict[str, Any] = {}
-    for k, v in dict(jmtg.attributes(root, format=_DICT_FORMAT)).items():
-        if str(k) not in _HEADER_ATTRS:
-            continue
-        try:
-            header[str(k)] = from_julia(v)
-        except (JuliaError, ConversionError):
-            # Should we really do that ?
-            continue
-    for k, val in header.items():
-        if val is not None:
-            g.add_property(k)
-            g.property(k)[0] = val
+        for k, val in dict(jmtg.attributes(n, format=_DICT_FORMAT)).items():
+            ks = str(k)
+            if ks in _HEADER_ATTRS:
+                continue
+            try:
+                pyval = from_julia(val)
+            except (JuliaError, ConversionError):
+                continue
+            if ks not in g.properties():
+                g.add_property(ks)
+            g.property(ks)[cv] = pyval
 
     return g
 
@@ -157,96 +191,63 @@ def julia_to_openalea(node: Any) -> MTG:
 def openalea_to_julia(g: MTG) -> Any:
     """Convert an openalea.mtg.MTG to a Julia MultiScaleTreeGraph.Node (root).
 
-    ``+``/``<`` tree edges and ``/`` component edges map onto the corresponding Julia links.
-    Global MTG-header attributes stored on OpenAlea's vertex 0 (``symbols``,
-    ``scales``, ``description``) are restored on the Julia root node.
-
-    When a vertex is both a tree child and a cross-scale component, its tree
-    edge is kept in the Julia tree and its direct complex parent is stored as a
-    reserved ``_complex_parent`` attribute (the complex parent's Julia node id).
+    The Julia tree is built directly from the OpenAlea graph structure using
+    the same column rule as Julia's ``read_mtg`` (see :func:`_column_rule`),
+    so the returned tree matches Julia's native parse (including cross-scale
+    ``+``/``<`` links that OpenAlea represents as separate components) without
+    any text round trip.
     """
-    # Get list of vertices
-    vertices = sorted(g.vertices())
+    # Retrieve labels
+    label = g.property("label")
+    # Set node-0 attributes
+    class_at_scale = {oa_io.get_name(lab): g.scale(id) for id, lab in label.items()}
+    scales: dict[int, list[str]] = {}
+    for class_, scale in class_at_scale.items():
+        scales.setdefault(scale, []).append(class_)
+    header_symbols: list[str] = ["$"]
+    header_scales: list[int] = [0]
+    for scale, classes in scales.items():
+        for class_ in classes:
+            header_symbols.append(class_)
+            header_scales.append(scale)
+    header_attrs: dict[Any, Any] = {
+        jmtg.seval(":symbols"): header_symbols,
+        jmtg.seval(":scales"): header_scales,
+    }
+
     # Get list of properties
     props = [
-        p for p in g.properties() if p not in _INTERNAL_PROPS and p not in _HEADER_ATTRS
+        pk
+        for pk in g.properties()
+        if pk not in _INTERNAL_PROPS
+        and pk not in _HEADER_ATTRS
+        and pk not in _SKIP_PROPS
     ]
-    # Global attributes stored on OpenAlea's implicit vertex 0.
-    header_attrs = {
-        pk: to_julia(g.property(pk).get(0))
-        for pk in _HEADER_ATTRS
-        if pk in g.properties() and g.property(pk).get(0) is not None
-    }
-    # Mapping of vertices to nodes
-    vid_to_node: dict[int, Any] = {}
-    julia_root_vid: int | None = None
 
-    # Go through the mtg graph
-    for vid in vertices:
-        if g.scale(vid) == 0:
-            continue
-        label = g.label(vid)
-        sym, idx = _label_to_sym_index(label)
-        cls_name = g.class_name(vid) if hasattr(g, "class_name") else sym
-        # Does this make sense ?
-        if not sym:
-            sym = cls_name or str(label)
-        # Get parent, scale, link
-        parent_v = g.parent(vid)
-        scale_v = g.scale(vid)
-        edge_type_v = g.edge_type(vid) if parent_v is not None else "/"
-        # Resolve different parent cases
-        # Case 1: Same scale and "+"/"<" relation
-        if parent_v is not None:
-            julia_parent_vid = parent_v
-        # Case 2: component case
-        else:
-            complex_v = g.complex(vid)
-            # link "/" case
-            if complex_v not in (None, 0):
-                julia_parent_vid = complex_v
-                edge_type_v = "/"
-            # root case
-            else:
-                julia_parent_vid = None
-                # Probably useless
-                edge_type_v = (
-                    g.edge_type(vid) if g.edge_type(vid) in ("+", "<", "/") else "/"
-                )
-
-        # Now handle attributes
-        attrs: dict[str, Any] = {}
+    created: dict[int, Any] = {}
+    node_to_id: dict[int, int] = {}
+    node_id = 1
+    for nd in _column_rule(g):
+        v = nd["vertex"]
+        name = oa_io.get_label(label.get(v) or str(v))
+        m = _MTG_LINE_RE.match(name)
+        symbol, index = (m.group(1), int(m.group(2))) if m else (name, -9999)
+        # Create node from link, symbol and index
+        node_mtg = jmtg.NodeMTG(nd["link"], symbol, index, g.scale(v))
+        # Handle attributes
+        pyattr: dict[Any, Any] = {}
         for pk in props:
-            val = g.property(pk).get(vid)
+            val = g.property(pk).get(v)
             if val is not None:
-                attrs[pk] = to_julia(val)
-
-        # Vertex's complex parent is stored as an attribute
-        # so ``julia_to_openalea`` can restore the component structure.
-        complex_vid = g._complex.get(vid) if hasattr(g, "_complex") else None
-        if complex_vid not in (None, 0) and complex_vid in vid_to_node:
-            attrs[_COMPLEX_PARENT_ATTR] = jmtg.node_id(vid_to_node[complex_vid])
-
-        # Create the Node
-        node_v = jmtg.NodeMTG(edge_type_v, sym, idx, scale_v)
-        if julia_parent_vid is None:
-            julia_root_vid = vid
-            node = jmtg.Node(len(vid_to_node) + 1, node_v, {**attrs, **header_attrs})
+                pyattr[pk] = to_julia(val)
+        # Case root
+        if nd["parent"] is None:
+            created[node_id] = jmtg.Node(node_id, node_mtg, {**pyattr, **header_attrs})
+        # Every other Node
         else:
-            node_p = vid_to_node.get(julia_parent_vid)
-            if node_p is None:
-                node = jmtg.Node(len(vid_to_node) + 1, node_v, attrs)
-            else:
-                node = jmtg.Node(len(vid_to_node) + 1, node_p, node_v, attrs)
-        vid_to_node[vid] = node
-
-    # Handle root node case... not sure about all these cases
-    if julia_root_vid is not None:
-        root_node = vid_to_node.get(julia_root_vid)
-    elif vid_to_node:
-        root_node = next(iter(vid_to_node.values()))
-    else:
-        root_node = None
-    if root_node is not None:
-        return root_node
-    return jmtg.Node(jmtg.NodeMTG("/", "MTG", 1, 1))
+            created[node_id] = jmtg.Node(
+                node_id, created[node_to_id[nd["parent"]]], node_mtg, pyattr
+            )
+        node_to_id[v] = node_id
+        node_id += 1
+    return created[1]
