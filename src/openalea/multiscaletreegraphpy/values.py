@@ -13,7 +13,7 @@ class ConversionError(ValueError):
 
 # Booleans are handled as their own category, not scalars: juliacall converts Python
 # ``bool`` to a native Julia ``Bool``, but maps ``numpy.bool_`` to a 0-dim array, so
-# booleans must be normalized to native Python ``bool`` before crossing the boundary.
+# booleans must be first normalized to native Python ``bool``.
 _BOOL_TYPES = (bool, np.bool_)
 
 _INVARIANT_TYPES = (
@@ -40,16 +40,7 @@ def _is_invariant(x: Any) -> bool:
 
 
 def to_julia(x: Any) -> Any:
-    """Validate ``x`` is a standard type and pass it through for juliacall to convert.
-
-    juliacall/pythoncall already convert every standard Python type to its Julia
-    counterpart automatically (scalars, datetime, numpy arrays, list/tuple/dict),
-    including numpy integer and floating scalars (mapped to native ``Int64`` /
-    ``Float64``). Booleans are the one exception and are normalized to native Python
-    ``bool``: juliacall maps ``np.bool_`` to a 0-dim array rather than a Julia
-    ``Bool``. Only the whitelisted standard types are accepted; anything else raises
-    :class:`ConversionError`.
-    """
+    """Validate that ``x`` is a standard type and pass it through juliacall conversion."""
     if _is_bool(x):
         return bool(x)
     if _is_invariant(x) or isinstance(x, (Mapping, list, tuple)):
@@ -61,10 +52,9 @@ def to_julia(x: Any) -> Any:
 def from_julia(v: Any) -> Any:
     """Convert a Julia value back to Python, relying on pythoncall automatic conversion.
 
-    Standard values come back already converted to native Python by pythoncall. The
-    only remaining work is normalizing booleans to native Python ``bool`` and
-    unwrapping container wrappers (e.g. ``juliacall.DictValue`` for Julia dicts) into
-    native Python containers. Anything else raises :class:`ConversionError`.
+    Special case for ormalizing booleans to native Python ``bool`` and unwrapping container wrappers
+    (e.g. ``juliacall.DictValue`` for Julia dicts) into native Python containers.
+    Anything else raises :class:`ConversionError`.
     """
     if _is_bool(v):
         return bool(v)
