@@ -5,7 +5,13 @@ import datetime
 import numpy as np
 import pytest
 
-from openalea.multiscaletreegraphpy.values import ConversionError, from_julia, to_julia
+from openalea.multiscaletreegraphpy.values import (
+    ConversionError,
+    from_julia,
+    register_from_julia,
+    register_to_julia,
+    to_julia,
+)
 
 
 @pytest.mark.parametrize(
@@ -103,3 +109,60 @@ def test_from_julia_rejects_non_standard():
 
     with pytest.raises(ConversionError):
         from_julia(Custom())
+
+
+class _FakeGeometry:
+    def __init__(self, name: str):
+        self.name = name
+
+
+def _to_julia_geom(value):
+    if isinstance(value, _FakeGeometry):
+        return ("julia", value.name)
+    raise ConversionError
+
+
+def _from_julia_geom(value):
+    if isinstance(value, tuple) and len(value) == 2 and value[0] == "julia":
+        return _FakeGeometry(value[1])
+    raise ConversionError
+
+
+def test_registered_hooks_are_invoked(monkeypatch):
+    monkeypatch.setattr(
+        "openalea.multiscaletreegraphpy.values._TO_JULIA_HOOKS", []
+    )
+    monkeypatch.setattr(
+        "openalea.multiscaletreegraphpy.values._FROM_JULIA_HOOKS", []
+    )
+    register_to_julia(_to_julia_geom)
+    register_from_julia(_from_julia_geom)
+
+    geom = _FakeGeometry("stem")
+    assert to_julia(geom) == ("julia", "stem")
+    back = from_julia(("julia", "stem"))
+    assert isinstance(back, _FakeGeometry) and back.name == "stem"
+
+
+def test_registered_hooks_do_not_shadow_standard_types(monkeypatch):
+    monkeypatch.setattr(
+        "openalea.multiscaletreegraphpy.values._TO_JULIA_HOOKS", [_to_julia_geom]
+    )
+    monkeypatch.setattr(
+        "openalea.multiscaletreegraphpy.values._FROM_JULIA_HOOKS", [_from_julia_geom]
+    )
+    assert to_julia(42) == 42
+    assert from_julia({"a": 1}) == {"a": 1}
+
+
+def test_unregistered_non_standard_still_rejected(monkeypatch):
+    monkeypatch.setattr(
+        "openalea.multiscaletreegraphpy.values._TO_JULIA_HOOKS", []
+    )
+    monkeypatch.setattr(
+        "openalea.multiscaletreegraphpy.values._FROM_JULIA_HOOKS", []
+    )
+    with pytest.raises(ConversionError):
+        to_julia(_FakeGeometry("leaf"))
+    with pytest.raises(ConversionError):
+        from_julia(_FakeGeometry("leaf"))
