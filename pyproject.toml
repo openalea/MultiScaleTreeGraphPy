@@ -10,7 +10,7 @@ where = ["src"]
 include-package-data = false # force explicit declaration of data (disable automatic inclusion)
 
 [tool.setuptools.package-data]
-"openalea.multiscaletreegraphpy" = ["data/**/*"]
+"openalea.multiscaletreegraphpy" = ["juliapkg.json"]
 
 # enable dynamic version based on git tags
 [tool.setuptools_scm]
@@ -62,7 +62,7 @@ doc = [
 # section specific to conda-only distributed package (not used by pip yet)
 [tool.conda.environment]
 channels = ["openalea3", "conda-forge"]
-dependencies = ["pyjuliacall", "jill", "openalea.mtg"]
+dependencies = ["pyjuliacall", "openalea.mtg"]
 
 [project.urls]
 Repository = "https://github.com/thomasarsouze/MultiScaleTreeGraphPy"

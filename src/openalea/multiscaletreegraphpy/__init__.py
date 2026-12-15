@@ -13,25 +13,29 @@ __all__ = ["julia_to_openalea", "openalea_to_julia"]
 # from juliacall import Main
 
 
-def _find_julia() -> str | None:
-    return shutil.which("julia")
-
-
-def _ensure_julia_installed() -> None:
-    if not _find_julia():
-        logger.warning("No Julia version found. Installing Julia.")
-        try:
-            from jill.install import install_julia
-        except ImportError as e:
-            msg = (
-                "Julia is not installed and the 'jill' package is not available. "
-                "Please install Julia manually or install jill: pip install jill"
-            )
-            raise RuntimeError(msg) from e
-        install_julia()
-        if not _find_julia():
-            msg = "Julia installed with jill but `julia` binary cannot be found in the path"
-            raise RuntimeError(msg)
+# def _find_julia() -> str | None:
+#     # First check PATH
+#     julia = shutil.which("julia")
+#     if julia:
+#         return julia
+#
+#     # Then check JuliaCall's installation
+#     try:
+#         from juliapkg import find_julia
+#
+#         return find_julia()
+#     except Exception:
+#         return None
+#
+#
+# def _ensure_julia_installed() -> None:
+#     julia = _find_julia()
+#
+#     if julia:
+#         return julia
+#     msg = "Julia is not installedPlease install Julia manually or configure juliapkg"
+#     raise RuntimeError(msg)
+#
 
 
 # TODO: upstream this function or an alternative into juliacall
@@ -40,7 +44,7 @@ def load_julia_packages(*names: str) -> Any:
     Load Julia packages and return references to them, automatically installing julia and
     the packages as necessary.
     """
-    _ensure_julia_installed()
+    # _ensure_julia_installed()
 
     script = """import Pkg
     try
