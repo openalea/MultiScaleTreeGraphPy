@@ -105,6 +105,13 @@ def julia_to_openalea(node: Any) -> MTG:
                 pyval = from_julia(val)
             except (JuliaError, ConversionError):
                 continue
+            # Skip missing values (``nothing``/``missing``):
+            # Julia stores node attributes so every node reports every
+            # column, with ``nothing`` for unset cells.
+            # OpenAlea represents an empty cell by an absent property key,
+            # so a ``None`` value must not create one
+            if pyval is None:
+                continue
             if ks not in g.properties():
                 g.add_property(ks)
             g.property(ks)[cv] = pyval
