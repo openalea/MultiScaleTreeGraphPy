@@ -43,7 +43,19 @@ mamba env create -f environment.yaml
 ```
 
 
-Then you're ready to go ! (First time you run the package, it will download the `Julia` binaries and dependancies, and pre-compile the packages, so it might take a while)
+The `Julia` binaries and the `MultiScaleTreeGraph.jl` dependancy are managed with [`juliapkg`](https://github.com/JuliaPy/juliapkg). By default they are downloaded and installed automatically the first time the package is used, which can take a while (download + pre-compilation).
+
+Alternatively, you can install them in advance at package-install time:
+
+- with `conda`/`mamba`, they are installed automatically when the package is installed (a post-link script runs `multiscaletreegraphpy-install`),
+- with `pip`, run the `multiscaletreegraphpy-install` command (or `python -m openalea.multiscaletreegraphpy.install`) after installing the package:
+
+```bash
+pip install .
+multiscaletreegraphpy-install
+```
+
+This downloads `Julia` and the `MultiScaleTreeGraph.jl` dependancy into the current project (in the `pyjuliapkg/` folder) so that later imports are fast.
 
 ```python
 from openalea.multiscaletreegraphpy import jmtg, julia_to_openalea, openalea_to_julia
