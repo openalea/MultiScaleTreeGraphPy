@@ -47,6 +47,7 @@ test:
   source_files:
     - test/
   commands:
+    - python -m openalea.multiscaletreegraphpy.install
     - pytest
 
 about:

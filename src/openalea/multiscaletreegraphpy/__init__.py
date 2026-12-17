@@ -21,4 +21,13 @@ def load_julia_packages(*names: str):
     )
 
 
-from .interop import julia_to_openalea, openalea_to_julia
+# Lazy loading to avoid importing juliacall
+_LAZY_INTEROP = ("julia_to_openalea", "openalea_to_julia")
+
+
+def __getattr__(name):
+    if name in _LAZY_INTEROP:
+        from . import interop
+
+        return getattr(interop, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

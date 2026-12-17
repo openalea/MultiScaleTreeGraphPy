@@ -45,6 +45,9 @@ classifiers = [
 ]
 dependencies = []
 
+[project.scripts]
+multiscaletreegraphpy-install = "openalea.multiscaletreegraphpy.install:main"
+
 [project.optional-dependencies]
 test = ["pytest", "nbmake"]
 dev = ["pytest >=6", "pytest-cov >=3"]
