@@ -20,6 +20,10 @@ build:
   noarch: python
   number: 0
   preserve_egg_dir: True
+# Needed for windows CI:
+# cf. this https://github.com/conda/conda-build/issues/2627#issuecomment-379815675
+  entry_points:
+    - multiscaletreegraphpy-install = openalea.multiscaletreegraphpy.install:main
   script:
     - {{ PYTHON }} -m pip install . --no-deps --ignore-installed --no-build-isolation -vv
 
